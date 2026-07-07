@@ -1,0 +1,19 @@
+{
+  "name": "bihar-eproc-scraper",
+  "version": "1.0.0",
+  "description": "Production-grade Bihar eProcurement Portal scraper with AngularJS modal handling",
+  "main": "scraper.js",
+  "type": "module",
+  "scripts": {
+    "start": "node scraper.js",
+    "dev": "node scraper.js --dev"
+  },
+  "dependencies": {
+    "playwright": "^1.40.0",
+    "sqlite3": "^5.1.6",
+    "winston": "^3.11.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
