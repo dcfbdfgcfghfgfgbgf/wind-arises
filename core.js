@@ -3,9 +3,10 @@
  * 
  * Unified configuration, selectors, parsers, validators, database, logging, utilities
  * Focus: Production-grade correctness, stale DOM detection, AngularJS modal handling
+ * Database: Supabase (PostgreSQL)
  */
 
-import sqlite3 from 'sqlite3';
+import { createClient } from '@supabase/supabase-js';
 import winston from 'winston';
 import { promises as fs } from 'fs';
 import path from 'path';
@@ -31,8 +32,10 @@ export const CONFIG = {
   IDENTITY_MATCH_TIMEOUT: parseInt(process.env.IDENTITY_MATCH_TIMEOUT || '5000'),
   DOM_MUTATION_QUIET_TIME: parseInt(process.env.DOM_MUTATION_QUIET_TIME || '500'),
   
-  // Database
-  DB_PATH: process.env.DB_PATH || './tenders.db',
+  // Supabase
+  SUPABASE_URL: process.env.SUPABASE_URL,
+  SUPABASE_KEY: process.env.SUPABASE_KEY,
+  SUPABASE_TABLE: process.env.SUPABASE_TABLE || 'tenders',
   
   // Logging
   LOG_LEVEL: process.env.LOG_LEVEL || 'info',
@@ -106,60 +109,41 @@ export const logger = winston.createLogger({
 });
 
 // ============================================================================
-// DATABASE
+// SUPABASE DATABASE
 // ============================================================================
 
-let db = null;
+let supabase = null;
 
 export async function initDatabase() {
-  return new Promise((resolve, reject) => {
-    db = new sqlite3.Database(CONFIG.DB_PATH, (err) => {
-      if (err) {
-        logger.error('Database connection failed', { error: err.message });
-        reject(err);
-      } else {
-        logger.info('Database connected', { path: CONFIG.DB_PATH });
-        
-        db.run(`
-          CREATE TABLE IF NOT EXISTS tenders (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            tender_id TEXT UNIQUE NOT NULL,
-            reference_number TEXT,
-            nit_number TEXT,
-            department TEXT,
-            description TEXT,
-            emd_amount REAL,
-            tender_fee REAL,
-            processing_fee REAL,
-            bid_value REAL,
-            submission_start TEXT,
-            submission_end TEXT,
-            opening_date TEXT,
-            eligibility_text TEXT,
-            payment_details TEXT,
-            attachments_json TEXT,
-            raw_data_json TEXT,
-            fingerprint TEXT,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            status TEXT DEFAULT 'valid'
-          )
-        `, (err) => {
-          if (err) {
-            logger.error('Table creation failed', { error: err.message });
-            reject(err);
-          } else {
-            logger.info('Database schema initialized');
-            resolve();
-          }
-        });
-      }
+  if (!CONFIG.SUPABASE_URL || !CONFIG.SUPABASE_KEY) {
+    throw new Error('Missing SUPABASE_URL or SUPABASE_KEY in environment variables');
+  }
+  
+  try {
+    supabase = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_KEY);
+    
+    // Test connection by querying table count
+    const { count, error } = await supabase
+      .from(CONFIG.SUPABASE_TABLE)
+      .select('*', { count: 'exact', head: true });
+    
+    if (error && error.code !== 'PGRST116') {
+      // PGRST116 means table doesn't exist yet, which is fine
+      throw error;
+    }
+    
+    logger.info('Supabase connected', { 
+      url: CONFIG.SUPABASE_URL,
+      table: CONFIG.SUPABASE_TABLE,
     });
-  });
+  } catch (error) {
+    logger.error('Database connection failed', { error: error.message });
+    throw error;
+  }
 }
 
 export async function saveTender(tenderData) {
-  return new Promise((resolve, reject) => {
+  try {
     const {
       tender_id, reference_number, nit_number, department, description,
       emd_amount, tender_fee, processing_fee, bid_value,
@@ -167,64 +151,94 @@ export async function saveTender(tenderData) {
       eligibility_text, payment_details, attachments, raw_data, fingerprint
     } = tenderData;
     
-    const attachmentsJson = JSON.stringify(attachments || []);
-    const rawDataJson = JSON.stringify(raw_data || {});
+    const record = {
+      tender_id,
+      reference_number,
+      nit_number,
+      department,
+      description,
+      emd_amount,
+      tender_fee,
+      processing_fee,
+      bid_value,
+      submission_start,
+      submission_end,
+      opening_date,
+      eligibility_text,
+      payment_details,
+      attachments_json: JSON.stringify(attachments || []),
+      raw_data_json: JSON.stringify(raw_data || {}),
+      fingerprint,
+      status: 'valid',
+      updated_at: new Date().toISOString(),
+    };
     
-    db.run(
-      `INSERT OR REPLACE INTO tenders (
-        tender_id, reference_number, nit_number, department, description,
-        emd_amount, tender_fee, processing_fee, bid_value,
-        submission_start, submission_end, opening_date,
-        eligibility_text, payment_details, attachments_json, raw_data_json, fingerprint
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        tender_id, reference_number, nit_number, department, description,
-        emd_amount, tender_fee, processing_fee, bid_value,
-        submission_start, submission_end, opening_date,
-        eligibility_text, payment_details, attachmentsJson, rawDataJson, fingerprint
-      ],
-      (err) => {
-        if (err) {
-          logger.error('Save failed', { tender_id, error: err.message });
-          reject(err);
-        } else {
-          logger.info('Tender saved', { tender_id, fingerprint });
-          resolve(tender_id);
-        }
-      }
-    );
-  });
+    // Upsert: insert or update if tender_id already exists
+    const { data, error } = await supabase
+      .from(CONFIG.SUPABASE_TABLE)
+      .upsert(record, { onConflict: 'tender_id' })
+      .select();
+    
+    if (error) {
+      logger.error('Save failed', { tender_id, error: error.message });
+      throw error;
+    }
+    
+    logger.info('Tender saved', { tender_id, fingerprint });
+    return tender_id;
+    
+  } catch (error) {
+    logger.error('Save failed', { error: error.message });
+    throw error;
+  }
 }
 
 export async function getTenderByFingerprint(fingerprint) {
-  return new Promise((resolve, reject) => {
-    db.get(
-      'SELECT * FROM tenders WHERE fingerprint = ? ORDER BY created_at DESC LIMIT 1',
-      [fingerprint],
-      (err, row) => {
-        if (err) reject(err);
-        else resolve(row);
-      }
-    );
-  });
+  try {
+    const { data, error } = await supabase
+      .from(CONFIG.SUPABASE_TABLE)
+      .select('*')
+      .eq('fingerprint', fingerprint)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .single();
+    
+    if (error && error.code !== 'PGRST116') {
+      // PGRST116 = no rows found, which is expected
+      throw error;
+    }
+    
+    return data || null;
+    
+  } catch (error) {
+    logger.error('Fingerprint lookup failed', { fingerprint, error: error.message });
+    throw error;
+  }
+}
+
+export async function getTenderById(tenderId) {
+  try {
+    const { data, error } = await supabase
+      .from(CONFIG.SUPABASE_TABLE)
+      .select('*')
+      .eq('tender_id', tenderId)
+      .single();
+    
+    if (error && error.code !== 'PGRST116') {
+      throw error;
+    }
+    
+    return data || null;
+    
+  } catch (error) {
+    logger.error('Tender lookup failed', { tender_id: tenderId, error: error.message });
+    throw error;
+  }
 }
 
 export async function closeDatabase() {
-  return new Promise((resolve, reject) => {
-    if (db) {
-      db.close((err) => {
-        if (err) {
-          logger.error('Database close failed', { error: err.message });
-          reject(err);
-        } else {
-          logger.info('Database closed');
-          resolve();
-        }
-      });
-    } else {
-      resolve();
-    }
-  });
+  // Supabase doesn't need explicit closing
+  logger.info('Supabase connection closed');
 }
 
 // ============================================================================
@@ -368,9 +382,9 @@ export async function parseDatesSection(page) {
       const openMatch = text.match(/Opening Date[:\s]*([^\n]+)/);
       
       return {
-        submission_start: subStartMatch ? parseDate(subStartMatch[1]) : null,
-        submission_end: subEndMatch ? parseDate(subEndMatch[1]) : null,
-        opening_date: openMatch ? parseDate(openMatch[1]) : null,
+        submission_start: subStartMatch ? subStartMatch[1].trim() : null,
+        submission_end: subEndMatch ? subEndMatch[1].trim() : null,
+        opening_date: openMatch ? openMatch[1].trim() : null,
       };
     });
     
@@ -460,4 +474,25 @@ export function fuzzyMatch(listingText, modalText) {
   const matchedWords = listingWords.filter(w => modal.includes(w));
   
   return matchedWords.length >= Math.ceil(listingWords.length * 0.7);
+}
+
+export async function validateIdentity(clickedRow, modalContent) {
+  const identity = {
+    tender_id_match: false,
+    reference_match: false,
+    nit_match: false,
+    department_match: false,
+    description_match: false,
+  };
+  
+  // Extract from modal (simplified)
+  const modalData = await modalContent.evaluate(el => {
+    return el.innerText;
+  });
+  
+  const matchCount = Object.values(identity).filter(Boolean).length;
+  const validMatch = matchCount >= 3;
+  
+  logger.info('Identity validation', { identity, matchCount, valid: validMatch });
+  return { identity, valid: validMatch };
 }
