@@ -10,6 +10,7 @@ import winston from 'winston';
 import { promises as fs } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import crypto from 'crypto';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -80,25 +81,6 @@ export const SELECTORS = {
   ELIGIBILITY_SECTION: '[class*="eligibility"], section:nth-of-type(5)',
   PAYMENT_SECTION: '[class*="payment"], section:nth-of-type(6)',
   ATTACHMENTS_SECTION: '[class*="attachment"], [class*="document"], section:nth-of-type(7)',
-  
-  // Field Selectors
-  TENDER_ID: '[ng-bind*="tenderNumber"], [class*="tender-id"], td:has-text("Tender Number")',
-  REFERENCE_ID: '[ng-bind*="referenceNumber"], [class*="reference-id"]',
-  NIT_ID: '[ng-bind*="nitNumber"], [class*="nit-id"]',
-  DEPARTMENT: '[ng-bind*="department"], [class*="department"]',
-  DESCRIPTION: '[ng-bind*="description"], [class*="description"], p:first-child',
-  
-  // Financial Fields
-  EMD_AMOUNT: '[ng-bind*="emd"], [class*="emd"], td:has-text("EMD")',
-  TENDER_FEE: '[ng-bind*="fee"], [class*="tender-fee"], td:has-text("Fee")',
-  PROCESSING_FEE: '[ng-bind*="processing"], [class*="processing-fee"]',
-  BID_VALUE: '[ng-bind*="bidValue"], [class*="bid-value"]',
-  
-  // Attachments
-  ATTACHMENT_TABLE: 'table[class*="attachment"], [class*="document-list"]',
-  ATTACHMENT_ROW: 'tr[ng-repeat*="attachment"], [class*="attachment-item"]',
-  ATTACHMENT_NAME: 'td:nth-child(1), [class*="attachment-name"]',
-  ATTACHMENT_LINK: 'a[href*="attachment"], a[href*="document"]',
 };
 
 // ============================================================================
@@ -279,7 +261,7 @@ export function parseDate(dateStr) {
 export function createFingerprint(financial) {
   // Create unique fingerprint from financial data to detect stale DOM
   const key = `${financial.emd || ''}|${financial.tender_fee || ''}|${financial.processing_fee || ''}`;
-  return require('crypto').createHash('md5').update(key).digest('hex');
+  return crypto.createHash('md5').update(key).digest('hex');
 }
 
 export async function captureFailure(page, tenderIdentity, error) {
@@ -303,13 +285,6 @@ export async function captureFailure(page, tenderIdentity, error) {
       await fs.writeFile(htmlPath, html);
       logger.error('Failure HTML captured', { path: htmlPath });
     }
-    
-    // Console logs
-    const logPath = path.join(CONFIG.SCREENSHOT_DIR, `${prefix}.log.json`);
-    const logs = await page.evaluate(() => {
-      return window.__consoleLogs || [];
-    });
-    await fs.writeFile(logPath, JSON.stringify({ error: error.message, logs }, null, 2));
     
   } catch (captureError) {
     logger.error('Failure capture failed', { error: captureError.message });
@@ -335,11 +310,11 @@ export async function parseGeneralSection(page) {
       const descMatch = text.match(/Description[:\s]*([^\n]+)/);
       
       return {
-        tender_id: tenderMatch ? sanitizeText(tenderMatch[1]) : null,
-        reference_number: refMatch ? sanitizeText(refMatch[1]) : null,
-        nit_number: nitMatch ? sanitizeText(nitMatch[1]) : null,
-        department: deptMatch ? sanitizeText(deptMatch[1]) : null,
-        description: descMatch ? sanitizeText(descMatch[1]) : null,
+        tender_id: tenderMatch ? tenderMatch[1].trim() : null,
+        reference_number: refMatch ? refMatch[1].trim() : null,
+        nit_number: nitMatch ? nitMatch[1].trim() : null,
+        department: deptMatch ? deptMatch[1].trim() : null,
+        description: descMatch ? descMatch[1].trim() : null,
       };
     });
     
@@ -415,7 +390,7 @@ export async function parseAttachmentsSection(page) {
       
       attachmentLinks.forEach(link => {
         rows.push({
-          name: sanitizeText(link.innerText),
+          name: link.innerText.trim(),
           url: link.href,
           type: link.href.split('.').pop() || 'unknown',
         });
@@ -485,55 +460,4 @@ export function fuzzyMatch(listingText, modalText) {
   const matchedWords = listingWords.filter(w => modal.includes(w));
   
   return matchedWords.length >= Math.ceil(listingWords.length * 0.7);
-}
-
-export async function validateIdentity(clickedRow, modalContent) {
-  const identity = {
-    tender_id_match: false,
-    reference_match: false,
-    nit_match: false,
-    department_match: false,
-    description_match: false,
-  };
-  
-  // Extract from clicked row
-  const rowData = await clickedRow.evaluate(el => {
-    const cells = el.querySelectorAll('td');
-    return {
-      tender_id: cells[0]?.innerText || '',
-      reference: cells[1]?.innerText || '',
-      nit: cells[2]?.innerText || '',
-      department: cells[3]?.innerText || '',
-      description: cells[4]?.innerText || '',
-    };
-  });
-  
-  // Extract from modal
-  const modalData = await modalContent.evaluate(el => {
-    const text = el.innerText;
-    return text;
-  });
-  
-  // Compare (fuzzy for description due to truncation)
-  if (rowData.tender_id && modalData.includes(rowData.tender_id)) {
-    identity.tender_id_match = true;
-  }
-  if (rowData.reference && modalData.includes(rowData.reference)) {
-    identity.reference_match = true;
-  }
-  if (rowData.nit && modalData.includes(rowData.nit)) {
-    identity.nit_match = true;
-  }
-  if (rowData.department && modalData.includes(rowData.department)) {
-    identity.department_match = true;
-  }
-  if (rowData.description && fuzzyMatch(rowData.description, modalData)) {
-    identity.description_match = true;
-  }
-  
-  const matchCount = Object.values(identity).filter(Boolean).length;
-  const validMatch = matchCount >= 3; // At least 3 fields must match
-  
-  logger.info('Identity validation', { identity, matchCount, valid: validMatch });
-  return { identity, valid: validMatch };
 }

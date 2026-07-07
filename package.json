@@ -9,6 +9,7 @@
     "dev": "node scraper.js --dev"
   },
   "dependencies": {
+    "dotenv": "^16.3.1",
     "playwright": "^1.40.0",
     "sqlite3": "^5.1.6",
     "winston": "^3.11.0"
