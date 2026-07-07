@@ -67,8 +67,8 @@ class BihareProcScraper {
     logger.info('Extracting listing page');
     await this.page.goto(CONFIG.PORTAL_URL, { waitUntil: 'networkidle' });
     
-    // Wait for rows to exist (not for visibility - they may be off-screen)
-    await this.page.waitForSelector(SELECTORS.LISTING_ROW, { timeout: CONFIG.TIMEOUT });
+    // Just wait for rows to exist in DOM (don't check visibility)
+    await this.page.locator(SELECTORS.LISTING_ROW).first().waitFor({ timeout: CONFIG.TIMEOUT });
     logger.debug('Listing rows found');
     
     // Give Angular time to render completely
@@ -109,8 +109,9 @@ class BihareProcScraper {
     
     // 1. Wait for modal visible
     try {
-      await this.page.waitForSelector(SELECTORS.PREVIEW_MODAL, {
+      await this.page.locator(SELECTORS.PREVIEW_MODAL).first().waitFor({ 
         timeout: CONFIG.MODAL_VISIBLE_TIMEOUT,
+        state: 'visible'
       });
       logger.debug('Modal visible');
     } catch {
@@ -119,10 +120,15 @@ class BihareProcScraper {
     
     // 2. Wait for loading spinner to hide
     try {
-      await this.page.waitForSelector(SELECTORS.LOADING_SPINNER, {
-        timeout: CONFIG.SPINNER_HIDE_TIMEOUT,
-        state: 'hidden',
-      });
+      const spinner = this.page.locator(SELECTORS.LOADING_SPINNER).first();
+      const spinnerExists = await spinner.count() > 0;
+      
+      if (spinnerExists) {
+        await spinner.waitFor({
+          timeout: CONFIG.SPINNER_HIDE_TIMEOUT,
+          state: 'hidden'
+        });
+      }
       logger.debug('Loading spinner hidden');
     } catch {
       logger.warn('Spinner timeout (may be already hidden)');
@@ -325,8 +331,9 @@ class BihareProcScraper {
   async closeModal() {
     logger.debug('Closing modal');
     try {
-      const closeBtn = await this.page.locator(SELECTORS.CLOSE_BUTTON).first();
-      if (closeBtn) {
+      const closeBtn = this.page.locator(SELECTORS.CLOSE_BUTTON).first();
+      const btnExists = await closeBtn.count() > 0;
+      if (btnExists) {
         await closeBtn.click().catch(() => {});
       }
     } catch {
