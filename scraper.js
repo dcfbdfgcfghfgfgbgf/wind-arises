@@ -66,13 +66,13 @@ class BihareProcScraper {
   async extractListing() {
     logger.info('Extracting listing page');
     await this.page.goto(CONFIG.PORTAL_URL, { waitUntil: 'networkidle' });
-    await this.page.waitForSelector(SELECTORS.LISTING_ROW, { timeout: CONFIG.TIMEOUT });
     
-    // Wait for Angular to stabilize
-    await this.page.waitForFunction(
-      () => document.readyState === 'complete',
-      { timeout: CONFIG.DOM_STABLE_TIMEOUT }
-    );
+    // Wait for rows to exist (not for visibility - they may be off-screen)
+    await this.page.waitForSelector(SELECTORS.LISTING_ROW, { timeout: CONFIG.TIMEOUT });
+    logger.debug('Listing rows found');
+    
+    // Give Angular time to render completely
+    await this.page.waitForTimeout(2000);
     
     const tenders = await this.page.evaluate((selector) => {
       const rows = document.querySelectorAll(selector);
@@ -178,9 +178,13 @@ class BihareProcScraper {
         throw new Error('Could not locate row in listing');
       }
       
-      // Click View button
+      // Scroll into view before clicking
+      await row.scrollIntoViewIfNeeded();
+      await this.page.waitForTimeout(300);
+      
+      // Click View button with force to bypass any overlays
       const viewButton = await row.locator(SELECTORS.VIEW_BUTTON).first();
-      await viewButton.click();
+      await viewButton.click({ force: true });
       
       // Wait for modal to be ready
       await this.waitForModalReady(tenderIdentity);
@@ -190,7 +194,7 @@ class BihareProcScraper {
     } catch (error) {
       if (retryCount < CONFIG.MAX_CLICK_RETRIES) {
         logger.warn('Click failed, retrying', { tender_id: tenderIdentity.tender_id, error: error.message });
-        await this.page.waitForTimeout(500);
+        await this.page.waitForTimeout(1000);
         return this.openTenderModal(tenderIdentity, retryCount + 1);
       }
       throw error;
@@ -201,6 +205,7 @@ class BihareProcScraper {
     logger.debug('Locating row in listing', { tender_id: tenderIdentity.tender_id });
     
     const rows = await this.page.locator(SELECTORS.LISTING_ROW).all();
+    logger.debug('Total rows available', { count: rows.length });
     
     for (const row of rows) {
       const text = await row.innerText();
@@ -322,12 +327,11 @@ class BihareProcScraper {
     try {
       const closeBtn = await this.page.locator(SELECTORS.CLOSE_BUTTON).first();
       if (closeBtn) {
-        await closeBtn.click();
-        await this.page.waitForSelector(SELECTORS.PREVIEW_MODAL, { state: 'hidden', timeout: 2000 });
+        await closeBtn.click().catch(() => {});
       }
     } catch {
       // Try Escape key
-      await this.page.keyboard.press('Escape');
+      await this.page.keyboard.press('Escape').catch(() => {});
       await this.page.waitForTimeout(500);
     }
   }
@@ -336,7 +340,7 @@ class BihareProcScraper {
     logger.warn('Attempting recovery');
     try {
       await this.closeModal();
-      await this.page.keyboard.press('Escape');
+      await this.page.keyboard.press('Escape').catch(() => {});
       await this.page.waitForTimeout(1000);
       
       // Reload page if still stuck
@@ -378,7 +382,8 @@ class BihareProcScraper {
       // Attempt recovery
       const recovered = await this.recover();
       if (!recovered) {
-        throw new Error('Unrecoverable error - manual intervention needed');
+        logger.warn('Skipping tender due to unrecoverable error', { tender_id: tenderIdentity.tender_id });
+        // Don't throw - continue with next tender
       }
       
     } finally {
@@ -405,12 +410,13 @@ class BihareProcScraper {
       
       logger.info('Starting processing', { count: this.tenderQueue.length });
       
-      // Process each tender
-      for (const tender of this.tenderQueue) {
+      // Process each tender (limit to first 5 for testing)
+      const tenderToProcess = this.tenderQueue.slice(0, 5);
+      for (const tender of tenderToProcess) {
         await this.processTender(tender);
         
         // Small delay between tenders to avoid overwhelming server
-        await this.page.waitForTimeout(500);
+        await this.page.waitForTimeout(1000);
       }
       
       logger.info('Scraping completed', {
