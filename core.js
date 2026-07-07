@@ -27,10 +27,10 @@ export const CONFIG = {
   
   // Waiting Strategy - Layered Readiness
   MODAL_VISIBLE_TIMEOUT: parseInt(process.env.MODAL_VISIBLE_TIMEOUT || '5000'),
-  SPINNER_HIDE_TIMEOUT: parseInt(process.env.SPINNER_HIDE_TIMEOUT || '10000'),
-  DOM_STABLE_TIMEOUT: parseInt(process.env.DOM_STABLE_TIMEOUT || '3000'),
+  SPINNER_HIDE_TIMEOUT: parseInt(process.env.SPINNER_HIDE_TIMEOUT || '15000'),
+  DOM_STABLE_TIMEOUT: parseInt(process.env.DOM_STABLE_TIMEOUT || '5000'),
   IDENTITY_MATCH_TIMEOUT: parseInt(process.env.IDENTITY_MATCH_TIMEOUT || '5000'),
-  DOM_MUTATION_QUIET_TIME: parseInt(process.env.DOM_MUTATION_QUIET_TIME || '500'),
+  DOM_MUTATION_QUIET_TIME: parseInt(process.env.DOM_MUTATION_QUIET_TIME || '1000'),
   
   // Supabase
   SUPABASE_URL: process.env.SUPABASE_URL,
@@ -54,36 +54,39 @@ export const CONFIG = {
 };
 
 // ============================================================================
-// SELECTORS
+// SELECTORS - UPDATED FOR BIHAR EPROC
 // ============================================================================
 
 export const SELECTORS = {
   // Listing Page
-  LISTING_TABLE: 'table[role="grid"]',
-  LISTING_ROW: 'tr[ng-repeat*="tender"]',
+  LISTING_TABLE: 'table[class*="table"]',
+  LISTING_ROW: 'table tbody tr',
   TENDER_NUMBER_CELL: 'td:nth-child(1)',
   REFERENCE_NUMBER_CELL: 'td:nth-child(2)',
   NIT_NUMBER_CELL: 'td:nth-child(3)',
   DEPARTMENT_CELL: 'td:nth-child(4)',
   DESCRIPTION_CELL: 'td:nth-child(5)',
-  VIEW_BUTTON: 'button[ng-click*="previewTender"], a[ng-click*="previewTender"]',
+  VIEW_BUTTON: 'button[ng-click*="previewTender"], button[title*="View"], a[ng-click*="previewTender"]',
   
-  // Modal
-  PREVIEW_MODAL: '#previewTenderModal, .modal[ng-show*="preview"], [class*="preview"][class*="modal"]',
+  // Modal - CORRECTED FOR myModalprev
+  PREVIEW_MODAL: '#myModalprev, div[role="dialog"][class*="modal"], .modal.fade',
   MODAL_DIALOG: '.modal-dialog, .modal-content',
-  LOADING_SPINNER: '.spinner, .loader, [class*="loading"], [ng-show*="loading"]',
-  MODAL_TITLE: '.modal-title, [class*="modal-title"]',
+  LOADING_SPINNER: '.spinner, .loader, [class*="loading"], [ng-show*="loading"], .fa-spinner',
+  MODAL_TITLE: '.modal-title, [class*="modal-title"], .modal-header h4',
   MODAL_BODY: '.modal-body',
-  CLOSE_BUTTON: '[ng-click*="closeModal"], [data-dismiss="modal"], .close',
+  CLOSE_BUTTON: '.modal-header .close, [data-dismiss="modal"], [ng-click*="closeModal"], button[aria-label*="close"]',
+  
+  // Modal Backdrop (to dismiss)
+  MODAL_BACKDROP: '.modal-backdrop.fade',
   
   // Tender Details Sections
-  GENERAL_SECTION: '[ng-include*="tender"], [class*="general"], section:nth-of-type(1)',
-  FINANCIAL_SECTION: '[class*="financial"], [class*="amount"], section:nth-of-type(2)',
-  TECHNICAL_SECTION: '[class*="technical"], section:nth-of-type(3)',
-  DATES_SECTION: '[class*="date"], [class*="timeline"], section:nth-of-type(4)',
-  ELIGIBILITY_SECTION: '[class*="eligibility"], section:nth-of-type(5)',
-  PAYMENT_SECTION: '[class*="payment"], section:nth-of-type(6)',
-  ATTACHMENTS_SECTION: '[class*="attachment"], [class*="document"], section:nth-of-type(7)',
+  GENERAL_SECTION: '.modal-body > div:nth-child(1), [class*="general"]',
+  FINANCIAL_SECTION: '[class*="financial"], [class*="amount"]',
+  TECHNICAL_SECTION: '[class*="technical"]',
+  DATES_SECTION: '[class*="date"], [class*="timeline"]',
+  ELIGIBILITY_SECTION: '[class*="eligibility"]',
+  PAYMENT_SECTION: '[class*="payment"]',
+  ATTACHMENTS_SECTION: '[class*="attachment"], [class*="document"]',
 };
 
 // ============================================================================
@@ -289,13 +292,13 @@ export async function captureFailure(page, tenderIdentity, error) {
     
     // Screenshot
     const screenshotPath = path.join(CONFIG.SCREENSHOT_DIR, `${prefix}.png`);
-    await page.screenshot({ path: screenshotPath, fullPage: true });
+    await page.screenshot({ path: screenshotPath, fullPage: true }).catch(() => {});
     logger.error('Failure screenshot captured', { path: screenshotPath });
     
     // HTML
     if (CONFIG.PRESERVE_HTML) {
       const htmlPath = path.join(CONFIG.SCREENSHOT_DIR, `${prefix}.html`);
-      const html = await page.content();
+      const html = await page.content().catch(() => '');
       await fs.writeFile(htmlPath, html);
       logger.error('Failure HTML captured', { path: htmlPath });
     }
@@ -317,11 +320,11 @@ export async function parseGeneralSection(page) {
   try {
     const general = await page.evaluate(() => {
       const text = document.body.innerText;
-      const tenderMatch = text.match(/Tender Number[:\s]*([A-Z0-9\-]+)/);
-      const refMatch = text.match(/Reference Number[:\s]*([A-Z0-9\-]+)/);
-      const nitMatch = text.match(/NIT Number[:\s]*([A-Z0-9\-]+)/);
-      const deptMatch = text.match(/Department[:\s]*([^\n]+)/);
-      const descMatch = text.match(/Description[:\s]*([^\n]+)/);
+      const tenderMatch = text.match(/Tender\s*(?:Number|ID)[:\s]*([^\n]+)/i);
+      const refMatch = text.match(/Reference\s*(?:Number|ID)[:\s]*([^\n]+)/i);
+      const nitMatch = text.match(/NIT\s*(?:Number|ID)[:\s]*([^\n]+)/i);
+      const deptMatch = text.match(/Department[:\s]*([^\n]+)/i);
+      const descMatch = text.match(/Description[:\s]*([^\n]+)/i);
       
       return {
         tender_id: tenderMatch ? tenderMatch[1].trim() : null,
@@ -344,10 +347,10 @@ export async function parseFinancialSection(page) {
   try {
     const financial = await page.evaluate(() => {
       const text = document.body.innerText;
-      const emdMatch = text.match(/EMD[:\s]*[₹$]*\s*([\d,]+\.?\d*)/);
-      const feeMatch = text.match(/Tender Fee[:\s]*[₹$]*\s*([\d,]+\.?\d*)/);
-      const procMatch = text.match(/Processing Fee[:\s]*[₹$]*\s*([\d,]+\.?\d*)/);
-      const bidMatch = text.match(/Bid Value[:\s]*[₹$]*\s*([\d,]+\.?\d*)/);
+      const emdMatch = text.match(/EMD[:\s]*[₹$]*\s*([\d,]+\.?\d*)/i);
+      const feeMatch = text.match(/(?:Tender|Application)\s*Fee[:\s]*[₹$]*\s*([\d,]+\.?\d*)/i);
+      const procMatch = text.match(/Processing\s*Fee[:\s]*[₹$]*\s*([\d,]+\.?\d*)/i);
+      const bidMatch = text.match(/(?:Bid|Estimated)\s*Value[:\s]*[₹$]*\s*([\d,]+\.?\d*)/i);
       
       return {
         emd: emdMatch ? emdMatch[1] : null,
@@ -377,9 +380,9 @@ export async function parseDatesSection(page) {
   try {
     const dates = await page.evaluate(() => {
       const text = document.body.innerText;
-      const subStartMatch = text.match(/Submission Start[:\s]*([^\n]+)/);
-      const subEndMatch = text.match(/Submission End[:\s]*([^\n]+)/);
-      const openMatch = text.match(/Opening Date[:\s]*([^\n]+)/);
+      const subStartMatch = text.match(/Submission\s*Start[:\s]*([^\n]+)/i);
+      const subEndMatch = text.match(/Submission\s*End[:\s]*([^\n]+)/i);
+      const openMatch = text.match(/Opening\s*Date[:\s]*([^\n]+)/i);
       
       return {
         submission_start: subStartMatch ? subStartMatch[1].trim() : null,
@@ -400,7 +403,7 @@ export async function parseAttachmentsSection(page) {
   try {
     const attachments = await page.evaluate(() => {
       const rows = [];
-      const attachmentLinks = document.querySelectorAll('a[href*="attachment"], a[href*="document"]');
+      const attachmentLinks = document.querySelectorAll('a[href*="attachment"], a[href*="document"], a[href*="download"]');
       
       attachmentLinks.forEach(link => {
         rows.push({
